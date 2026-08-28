@@ -83,9 +83,13 @@ int char_width(unsigned int cp) {
     return 1;
 }
 
-// Truncate a string to at most max_cols DISPLAY columns (UTF-8 aware, CJK
-// counts as 2 columns), appending "…" when truncated.
-std::string truncate_utf8(const std::string& s, size_t max_cols) {
+// Wrap text into lines of at most max_cols DISPLAY columns (UTF-8 aware,
+// CJK = 2 columns), splitting at character boundaries. Used for quotes so
+// long ones are shown in full across multiple lines instead of being
+// truncated with "…".
+std::vector<std::string> wrap_utf8(const std::string& s, size_t max_cols) {
+    std::vector<std::string> lines;
+    std::string cur;
     size_t cols = 0;
     size_t i = 0;
     while (i < s.size()) {
@@ -109,15 +113,17 @@ std::string truncate_utf8(const std::string& s, size_t max_cols) {
                  static_cast<unsigned int>(s[i + 1] & 0x3F);
         }
         const int w = char_width(cp);
-        if (cols + w > max_cols) {
-            std::string out = s.substr(0, i);
-            while (!out.empty() && out.back() == ' ') out.pop_back();
-            return out + "\u2026";  // …
+        if (cols + w > max_cols && !cur.empty()) {
+            lines.push_back(cur);
+            cur.clear();
+            cols = 0;
         }
+        cur.append(s, i, len);
         cols += w;
         i += len;
     }
-    return s;
+    if (!cur.empty()) lines.push_back(cur);
+    return lines;
 }
 
 // Right-column label padded to a fixed width (10 chars), e.g. "OS:".
@@ -321,16 +327,25 @@ int main(int argc, char** argv) {
         // rectangle covers whatever lies below the image in the left column
         // (its height depends on the terminal's real line height, which
         // chafa can't know), so only the rows above the image are
-        // guaranteed to stay visible.
+        // guaranteed to stay visible. Long quotes wrap in full.
+        std::vector<std::string> quote_lines;
+        std::vector<std::string> src_lines;
         Quote quote;
         if (load_random_quote(dir, quote)) {
-            std::cout << "\u275d " << truncate_utf8(quote.text, 38)
-                      << " \u275e\n";
-            std::cout << "  \u2014\u2014 "
-                      << truncate_utf8(quote.author + "\u300a" + quote.work +
-                                           "\u300b",
-                                       38)
-                      << "\n";
+            quote_lines = wrap_utf8(quote.text, 38);
+            src_lines =
+                wrap_utf8(quote.author + "\u300a" + quote.work + "\u300b", 41);
+            for (size_t i = 0; i < quote_lines.size(); ++i) {
+                std::cout << (i == 0 ? "\u275d " : "   ") << quote_lines[i];
+                std::cout << (i + 1 == quote_lines.size() ? " \u275e\n" : "\n");
+            }
+            for (size_t i = 0; i < src_lines.size(); ++i) {
+                if (i == 0) {
+                    std::cout << "  \u2014\u2014 " << src_lines[i] << "\n";
+                } else {
+                    std::cout << "        " << src_lines[i] << "\n";
+                }
+            }
         }
         std::cout << '\n';
 
@@ -341,9 +356,12 @@ int main(int argc, char** argv) {
         // "disappear".
         const int avail_rows = (view_rows > 0 ? view_rows : 24) - 2;
         int max_rows = std::max(4, static_cast<int>(lw) / 2);
-        // Reserve rows for the quote (2) + blank separator above the image.
+        // Reserve rows for the wrapped quote lines + blank separator above
+        // the image.
+        const int quote_rows =
+            static_cast<int>(quote_lines.size() + src_lines.size());
         const int img_cap =
-            avail_rows - static_cast<int>(logo.lines.size()) - 3;
+            avail_rows - static_cast<int>(logo.lines.size()) - quote_rows - 2;
         if (img_cap > 1 && max_rows > img_cap) max_rows = img_cap;
         const std::string size =
             std::to_string(lw) + "x" + std::to_string(max_rows);
@@ -397,15 +415,20 @@ int main(int argc, char** argv) {
         left_w = std::max(left_w, visible_width(line));
     }
 
-    // A literary quote below the text logo (left column).
+    // A literary quote below the text logo (left column, wrapped in full).
     Quote quote;
     if (load_random_quote(dir, quote)) {
         const size_t qw = left_w > 6 ? left_w - 6 : 30;
-        left.push_back("\u275d " + truncate_utf8(quote.text, qw) + " \u275e");
-        left.push_back("  \u2014\u2014 " +
-                       truncate_utf8(quote.author + "\u300a" + quote.work +
-                                         "\u300b",
-                                     qw > 2 ? qw - 2 : qw));
+        const auto ql = wrap_utf8(quote.text, qw);
+        const auto sl =
+            wrap_utf8(quote.author + "\u300a" + quote.work + "\u300b", qw);
+        for (size_t i = 0; i < ql.size(); ++i) {
+            left.push_back((i == 0 ? "\u275d " : "   ") + ql[i] +
+                           (i + 1 == ql.size() ? " \u275e" : ""));
+        }
+        for (size_t i = 0; i < sl.size(); ++i) {
+            left.push_back((i == 0 ? "  \u2014\u2014 " : "        ") + sl[i]);
+        }
     }
 
     // 3b. Layout: two columns when the left column fits, else stacked.
